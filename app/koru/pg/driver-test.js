@@ -447,6 +447,43 @@ isServer && define((require, exports, module) => {
       assert.equals(await conn1.query(`select current_setting('app.test')::int as a`), [{a: 124}]);
     });
 
+    test('connection closed by server', async () => {
+      const db = pg.connect('host=/var/run/postgresql dbname=korutest');
+      after(() => db.end());
+
+      const terminate = async (conn) => {
+        await pg.defaultDb.query(`select pg_terminate_backend($1)`, [conn.conn.cancel.processId]);
+        while (!conn.isClosed()) await new Promise((resolve) => {setTimeout(resolve, 1)});
+      };
+
+      // idle in pool
+      await terminate(await db.withConn((conn) => conn));
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+
+      // idle in transaction
+      await assert.exception(
+        () =>
+          db.transaction(async () => {
+            await db.query('select 1');
+            await db.withConn(terminate);
+            await db.query('select 1');
+          }),
+        {code: '57P01'},
+      );
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+
+      // running a query
+      await assert.exception(
+        () =>
+          db.withConn((conn) =>
+            Promise.all([conn.exec('select pg_sleep(20)'), terminate(conn)])
+          ),
+        {code: '57P01'},
+      );
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+      assert.same(db.connectionCount, 1);
+    });
+
     test('can call getConn twice without wait', async () => {
       const db = pg.defaultDb;
       const c1p = getConn(db);

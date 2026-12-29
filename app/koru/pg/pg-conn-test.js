@@ -251,6 +251,27 @@ isServer && define((require, exports, module) => {
         assert.equals(await client.exec(`SELECT $1 as b`, [u8], [17], [1]), [{b: u8}]);
       });
 
+      test('use after close', async () => {
+        const client2 = await connect();
+        client2.destroy();
+
+        await assert.exception(() => client2.exec(`SELECT 1 as a`), {
+          severity: 'FATAL',
+          message: 'connection closed',
+        });
+      });
+
+      test('socket error while running', async () => {
+        const client2 = await connect();
+        const query = client2.exec(`SELECT pg_sleep(20)`);
+        await client.exec(`SELECT 1`);
+
+        client2.conn.socket.destroy(new Error('test failure'));
+
+        await assert.exception(() => query, {severity: 'FATAL', message: 'Error: test failure'});
+        assert.isTrue(client2.isClosed());
+      });
+
       test('use after error', async () => {
         await assert.exception(() => client.exec(`SELECT $1 $2`, [1, 2]), {code: '42601'});
         assert.equals(await client.exec('SELECT 1 as a'), [{a: 1}]);

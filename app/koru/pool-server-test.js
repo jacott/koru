@@ -67,6 +67,20 @@ define((require, exports, module) => {
       assert.same(pool.connectionCount, 0);
     });
 
+    test('discard', async () => {
+      conn = [1];
+      const pool = new PoolServer({create, destroy, max: 1});
+
+      const conn1 = await pool.acquire();
+      pool.discard(conn1);
+
+      assert.calledOnceWith(destroy, conn1);
+      assert.same(pool.connectionCount, 0);
+
+      conn = [2];
+      assert.same(await pool.acquire(), conn);
+    });
+
     test('destroy', async () => {
       conn = [1];
       const pool = new PoolServer({create, destroy, max: 2});

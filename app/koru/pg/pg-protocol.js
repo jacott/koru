@@ -113,6 +113,13 @@ define((require, exports, module) => {
     return result;
   };
 
+  const sendError = (pgConn, error) => {
+    const listener = pgConn[listener$];
+    if (listener !== undefined && error.severity !== 'FATAL') return listener.error(error);
+    pgConn.connectionLost(error);
+    return false;
+  };
+
   // Authentication
   addCommand('R', (pgConn, data) => {
     // TODO GJ I feel like we should do more here
@@ -176,7 +183,7 @@ define((require, exports, module) => {
   });
 
   // ErrorResponse
-  addCommand('E', (pgConn, data) => pgConn[listener$].error(PgMessage.readFields(data)));
+  addCommand('E', (pgConn, data) => sendError(pgConn, PgMessage.readFields(data)));
 
   // NoticeResponse
   addCommand(
@@ -226,7 +233,7 @@ define((require, exports, module) => {
   const makeCloseError = (message) =>
     (message instanceof PgMessage)
       ? message
-      : new PgMessage({message: message ?? 'connection closed'});
+      : PgMessage.fatal(message ?? 'connection closed');
 
   const writeQuery = (conn, str) => {
     const utf8 = Buffer.from(str);
@@ -256,8 +263,14 @@ define((require, exports, module) => {
     async lock(listener) {
       const error = await this[mutex$].lock();
       if (error !== undefined) return error;
-      this[private$].state = State.EXECUTING;
+      const pv = this[private$];
       this[listener$] = listener;
+      if (pv.state === State.CLOSED) {
+        listener.error(pv.error);
+        listener.ready(State.CLOSED);
+      } else {
+        pv.state = State.EXECUTING;
+      }
     }
 
     unlock(listener) {
@@ -319,7 +332,7 @@ define((require, exports, module) => {
         if (pv.state === State.CLOSED) return;
         releaseLock();
         pv.state = State.CLOSED;
-        error ??= makeCloseError(reason);
+        pv.error = error ??= makeCloseError(reason);
         socket.removeListener('data', checkBuf);
         socket.write(TERMINATE);
         if (f.isResolved) {
@@ -353,7 +366,8 @@ define((require, exports, module) => {
           if (cmd !== undefined) {
             more = cmd(this, data);
           } else {
-            this[listener$].error(
+            more = sendError(
+              this,
               PgMessage.error(`Unknown response message: '${String.fromCharCode(cmdType)}'\n`),
             );
           }
@@ -374,6 +388,12 @@ define((require, exports, module) => {
 
     close(error) {
       this[private$].close?.(error);
+    }
+
+    connectionLost(error) {
+      this.close(error);
+      // the server can't send ReadyForQuery anymore
+      this[listener$]?.ready(State.CLOSED);
     }
 
     isClosed() {

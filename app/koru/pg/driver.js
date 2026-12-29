@@ -64,7 +64,12 @@ define((require, exports, module) => {
   const getTransaction = (client) => util.thread[client[tx$]] ??= new Transaction();
 
   const acquireConn = async (client) => {
-    const conn = await fetchPool(client).acquire();
+    const pool = fetchPool(client);
+    let conn = await pool.acquire();
+    while (conn.isClosed()) {
+      pool.discard(conn);
+      conn = await pool.acquire();
+    }
     await client.onAquire?.(conn);
     conn[count$] = 0;
     const tx = getTransaction(client);

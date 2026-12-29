@@ -131,7 +131,7 @@ define((require, exports, module) => {
             reject(sql);
           } else {
             socket.destroy();
-            client.conn.close();
+            client.conn.connectionLost(sql.message);
             client.error = sql;
           }
         });
