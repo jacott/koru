@@ -9,6 +9,7 @@ isServer && define((require, exports, module) => {
    */
   const koru            = require('koru');
   const Enumerable      = require('koru/enumerable');
+  const Future          = require('koru/future');
   const PgType          = require('koru/pg/pg-type');
   const TH              = require('koru/test-helper');
   const api             = require('koru/test/api');
@@ -177,6 +178,20 @@ isServer && define((require, exports, module) => {
         });
 
         assert.same(tx.transaction, null);
+      });
+
+      test('startAutoEndTran commit fails', async () => {
+        const future = new Future();
+        stub(koru, 'unhandledException').invokes((c) => {
+          future.resolve(c.args[0]);
+        });
+
+        await koru.runFiber(async () => {
+          const tx = await pg.defaultDb.startAutoEndTran();
+          tx.conn.destroy();
+        });
+
+        assert.exception(await future.promise, {severity: 'FATAL', message: 'connection closed'});
       });
 
       test('explainQuery', async () => {
@@ -467,6 +482,17 @@ isServer && define((require, exports, module) => {
             await db.query('select 1');
             await db.withConn(terminate);
             await db.query('select 1');
+          }),
+        {code: '57P01'},
+      );
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+
+      // before commit
+      await assert.exception(
+        () =>
+          db.transaction(async () => {
+            await db.query('select 1');
+            await db.withConn(terminate);
           }),
         {code: '57P01'},
       );

@@ -348,7 +348,7 @@ define((require, exports, module) => {
         throw new Error('startAutoEndTran not allowed in existing transaction');
       }
       const tx = this.startTransaction();
-      util.thread.finally(() => this.endTransaction());
+      util.thread.finally(() => this.endTransaction().catch(koru.unhandledException));
       tx.conn = await acquireConn(this);
       return tx;
     }
@@ -374,7 +374,8 @@ define((require, exports, module) => {
         } else {
           const command = isAbort ? 'ROLLBACK' : 'COMMIT';
           tx.transaction = null;
-          if (!tx.conn.isClosed()) {
+          // COMMIT must fail if the connection is closed
+          if (!isAbort || !tx.conn.isClosed()) {
             await tx.conn.exec(command);
           }
         }
