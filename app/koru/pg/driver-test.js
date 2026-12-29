@@ -462,6 +462,28 @@ isServer && define((require, exports, module) => {
       assert.equals(await conn1.query(`select current_setting('app.test')::int as a`), [{a: 124}]);
     });
 
+    test('connection returned when onAquire or BEGIN fails', async () => {
+      let onAquire = (conn) => conn.exec('select invalid');
+      const db = pg.connect('host=/var/run/postgresql dbname=korutest', 'test', {
+        onAquire: (conn) => onAquire?.(conn),
+      });
+      after(() => db.end());
+
+      await assert.exception(() => db.query('select 1'), {code: '42703'});
+      await assert.exception(() => db.query('select 1'), {code: '42703'});
+
+      onAquire = (conn) => {
+        conn.destroy();
+      };
+      const error = {severity: 'FATAL', message: 'connection closed'};
+      await assert.exception(() => db.transaction(() => db.query('select 1')), error);
+      await assert.exception(() => db.transaction(() => db.query('select 1')), error);
+
+      onAquire = undefined;
+      assert.equals(await db.transaction(() => db.query('select 1 as a')), [{a: 1}]);
+      assert.same(db.connectionCount, 1);
+    });
+
     test('connection closed by server', async () => {
       const db = pg.connect('host=/var/run/postgresql dbname=korutest');
       after(() => db.end());
@@ -482,6 +504,18 @@ isServer && define((require, exports, module) => {
             await db.query('select 1');
             await db.withConn(terminate);
             await db.query('select 1');
+          }),
+        {code: '57P01'},
+      );
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+
+      // before nested transaction
+      await assert.exception(
+        () =>
+          db.transaction(async () => {
+            await db.query('select 1');
+            await db.withConn(terminate);
+            await db.transaction(() => {});
           }),
         {code: '57P01'},
       );
