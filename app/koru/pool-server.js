@@ -128,6 +128,12 @@ define((require) => {
       }
     }
 
+    discard(conn) {
+      const v = this[private$];
+      --v.count;
+      v.destroy(conn);
+    }
+
     drain() {
       const v = this[private$];
 

@@ -63,8 +63,7 @@ define((require, exports, module) => {
 
   const getTransaction = (client) => util.thread[client[tx$]] ??= new Transaction();
 
-  const acquireConn = async (client) => {
-    const conn = await fetchPool(client).acquire();
+  const setupConn = async (client, conn) => {
     await client.onAquire?.(conn);
     conn[count$] = 0;
     const tx = getTransaction(client);
@@ -80,6 +79,23 @@ define((require, exports, module) => {
         str += ';SAVEPOINT s' + ++tx.actualSavepoint;
       }
       await conn.exec(str);
+    }
+  };
+
+  const acquireConn = async (client) => {
+    const pool = fetchPool(client);
+    let conn = await pool.acquire();
+    while (conn.isClosed()) {
+      pool.discard(conn);
+      conn = await pool.acquire();
+    }
+    try {
+      await setupConn(client, conn);
+    } catch (err) {
+      getTransaction(client).actualSavepoint = -1;
+      conn.destroy();
+      pool.release(conn);
+      throw err;
     }
     return conn;
   };
@@ -333,7 +349,11 @@ define((require, exports, module) => {
         while (tx.actualSavepoint < tx.savepoint) {
           str += 'SAVEPOINT s' + ++tx.actualSavepoint + ';';
         }
-        return tx.conn.exec(str).then(() => tx);
+        return tx.conn.exec(str).then(() => tx, (err) => {
+          // not for an open connection: COMMIT of an aborted transaction is a silent ROLLBACK
+          if (tx.conn.isClosed()) tx.actualSavepoint = --tx.savepoint;
+          throw err;
+        });
       }
       return tx;
     }
@@ -343,7 +363,7 @@ define((require, exports, module) => {
         throw new Error('startAutoEndTran not allowed in existing transaction');
       }
       const tx = this.startTransaction();
-      util.thread.finally(() => this.endTransaction());
+      util.thread.finally(() => this.endTransaction().catch(koru.unhandledException));
       tx.conn = await acquireConn(this);
       return tx;
     }
@@ -369,7 +389,8 @@ define((require, exports, module) => {
         } else {
           const command = isAbort ? 'ROLLBACK' : 'COMMIT';
           tx.transaction = null;
-          if (!tx.conn.isClosed()) {
+          // COMMIT must fail if the connection is closed
+          if (!isAbort || !tx.conn.isClosed()) {
             await tx.conn.exec(command);
           }
         }

@@ -9,6 +9,7 @@ isServer && define((require, exports, module) => {
    */
   const koru            = require('koru');
   const Enumerable      = require('koru/enumerable');
+  const Future          = require('koru/future');
   const PgType          = require('koru/pg/pg-type');
   const TH              = require('koru/test-helper');
   const api             = require('koru/test/api');
@@ -177,6 +178,20 @@ isServer && define((require, exports, module) => {
         });
 
         assert.same(tx.transaction, null);
+      });
+
+      test('startAutoEndTran commit fails', async () => {
+        const future = new Future();
+        stub(koru, 'unhandledException').invokes((c) => {
+          future.resolve(c.args[0]);
+        });
+
+        await koru.runFiber(async () => {
+          const tx = await pg.defaultDb.startAutoEndTran();
+          tx.conn.destroy();
+        });
+
+        assert.exception(await future.promise, {severity: 'FATAL', message: 'connection closed'});
       });
 
       test('explainQuery', async () => {
@@ -445,6 +460,88 @@ isServer && define((require, exports, module) => {
         }]);
       });
       assert.equals(await conn1.query(`select current_setting('app.test')::int as a`), [{a: 124}]);
+    });
+
+    test('connection returned when onAquire or BEGIN fails', async () => {
+      let onAquire = (conn) => conn.exec('select invalid');
+      const db = pg.connect('host=/var/run/postgresql dbname=korutest', 'test', {
+        onAquire: (conn) => onAquire?.(conn),
+      });
+      after(() => db.end());
+
+      await assert.exception(() => db.query('select 1'), {code: '42703'});
+      await assert.exception(() => db.query('select 1'), {code: '42703'});
+
+      onAquire = (conn) => {
+        conn.destroy();
+      };
+      const error = {severity: 'FATAL', message: 'connection closed'};
+      await assert.exception(() => db.transaction(() => db.query('select 1')), error);
+      await assert.exception(() => db.transaction(() => db.query('select 1')), error);
+
+      onAquire = undefined;
+      assert.equals(await db.transaction(() => db.query('select 1 as a')), [{a: 1}]);
+      assert.same(db.connectionCount, 1);
+    });
+
+    test('connection closed by server', async () => {
+      const db = pg.connect('host=/var/run/postgresql dbname=korutest');
+      after(() => db.end());
+
+      const terminate = async (conn) => {
+        await pg.defaultDb.query(`select pg_terminate_backend($1)`, [conn.conn.cancel.processId]);
+        while (!conn.isClosed()) await new Promise((resolve) => {setTimeout(resolve, 1)});
+      };
+
+      // idle in pool
+      await terminate(await db.withConn((conn) => conn));
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+
+      // idle in transaction
+      await assert.exception(
+        () =>
+          db.transaction(async () => {
+            await db.query('select 1');
+            await db.withConn(terminate);
+            await db.query('select 1');
+          }),
+        {code: '57P01'},
+      );
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+
+      // before nested transaction
+      await assert.exception(
+        () =>
+          db.transaction(async () => {
+            await db.query('select 1');
+            await db.withConn(terminate);
+            await db.transaction(() => {});
+          }),
+        {code: '57P01'},
+      );
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+
+      // before commit
+      await assert.exception(
+        () =>
+          db.transaction(async () => {
+            await db.query('select 1');
+            await db.withConn(terminate);
+          }),
+        {code: '57P01'},
+      );
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+
+      // running a query
+      await assert.exception(
+        () =>
+          db.withConn((conn) =>
+            Promise.all([conn.exec('select pg_sleep(20)'), terminate(conn)])
+          ),
+        {code: '57P01'},
+      );
+      assert.equals(await db.query('select 1 as a'), [{a: 1}]);
+      assert.same(db.connectionCount, 1);
     });
 
     test('can call getConn twice without wait', async () => {

@@ -53,6 +53,42 @@ isServer && define((require, exports, module) => {
       assert.calledThrice(socket.resume);
     });
 
+    test('session ended by server', async () => {
+      const socket = {
+        write: stub(),
+        on: stub(),
+        removeListener: stub(),
+        pause: stub(),
+        resume: stub(),
+      };
+      const conn = new PgProtocol();
+      const p = conn.connect(socket);
+
+      let checkBuf;
+      assert.calledWith(socket.on, 'data', m((f) => checkBuf = f));
+
+      checkBuf(Buffer.from('5a0000000549', 'hex'));
+
+      await p;
+
+      const fields = Buffer.from('SFATAL\0C57P01\0Mterminating connection\0\0');
+      const msg = Buffer.concat([Buffer.from('E1234'), fields]);
+      msg.writeInt32BE(fields.length + 4, 1);
+
+      checkBuf(msg);
+
+      assert.isTrue(conn.isClosed());
+
+      const error = {severity: 'FATAL', code: '57P01', message: 'terminating connection'};
+      assert.equals(await conn.exec('select 1').fetch(), error);
+
+      const portal = conn.portal();
+      portal.parse('', 'select 1', 0);
+      portal.prepareValues();
+      assert.equals(await portal.fetch(() => {}), error);
+      assert.isTrue(conn.isClosed());
+    });
+
     group('with Conn', () => {
       let conn;
 
